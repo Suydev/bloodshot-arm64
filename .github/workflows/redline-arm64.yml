@@ -172,7 +172,7 @@ jobs:
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
             libglu1-mesa libegl1 libopengl0 libwayland-client0 libxcb1 libxkbcommon0 \
             libfontconfig1 libfreetype6 libharfbuzz0b libfribidi0 libpng16-16 libcairo2 libexif12 \
-            libvulkan1 mesa-vulkan-drivers
+            libvulkan1 mesa-vulkan-drivers fonts-noto-core fonts-dejavu-core fonts-liberation
           mkdir -p "$RUNNER_TEMP/ffmpeg"
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/ffmpeg.tar.xz" "$FFMPEG_URL"
           printf '%s  %s\n' "$FFMPEG_SHA" "$RUNNER_TEMP/ffmpeg.tar.xz" | sha256sum -c -
@@ -223,7 +223,7 @@ jobs:
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
             libglu1-mesa libegl1 libopengl0 libwayland-client0 libxcb1 libxkbcommon0 \
             libfontconfig1 libfreetype6 libharfbuzz0b libfribidi0 libpng16-16 libcairo2 libexif12 \
-            libvulkan1 mesa-vulkan-drivers
+            libvulkan1 mesa-vulkan-drivers fonts-noto-core fonts-dejavu-core fonts-liberation
           mkdir -p "$RUNNER_TEMP/ffmpeg"
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/ffmpeg.tar.xz" "$FFMPEG_URL"
           printf '%s  %s\n' "$FFMPEG_SHA" "$RUNNER_TEMP/ffmpeg.tar.xz" | sha256sum -c -
@@ -331,6 +331,9 @@ jobs:
           ffprobe -v error -show_entries \
             stream=codec_name,width,height,avg_frame_rate,nb_frames,duration \
             -of default target_redline.mp4
+          frames=$(ffprobe -v error -select_streams v:0 -show_entries stream=nb_frames -of csv=p=0 target_redline.mp4)
+          test "$frames" -eq "${{ inputs.total_frames }}"
+          ffmpeg -v error -xerror -i target_redline.mp4 -f null -
           ls -la target_redline.mp4
 
       - name: Upload final master
