@@ -14,14 +14,14 @@ on:
         type: choice
         options: ["stills", "render", "all"]
       shards:
-        description: "Number of frame shards (max 16)"
+        description: "Number of frame shards (max 32; GitHub runs ~20 jobs at once on free public repos)"
         required: false
         default: "16"
         type: string
       max_parallel:
         description: "Max concurrent render jobs"
         required: false
-        default: "4"
+        default: "20"
         type: string
       spp:
         description: "Path samples per pixel"
@@ -201,9 +201,9 @@ jobs:
     timeout-minutes: 350
     strategy:
       fail-fast: false
-      max-parallel: ${{ fromJSON(inputs.max_parallel || '16') }}
+      max-parallel: ${{ fromJSON(inputs.max_parallel || '20') }}
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]
     steps:
       - name: Install runtime libs (GL + FFmpeg 8.1)
         if: ${{ matrix.shard < fromJSON(inputs.shards) }}
