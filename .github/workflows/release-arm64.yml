@@ -1,0 +1,155 @@
+name: release-arm64
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.2-arm64)"
+        required: true
+        default: "v0.1.2-arm64"
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+env:
+  BLOOD_JOBS: "2"
+  BLOODSHOT_TRACE: cpu
+  BLOOD_CC: clang-20
+  VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json
+  FFMPEG_URL: https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n8.1.3-1018-g945159fc5b-linuxarm64-gpl-shared-8.1.tar.xz
+  FFMPEG_SHA: 3cf9679bd93da40c3c0baa18ad2ecff319e9a2ebca69633aa4b6095340bf1171
+  WGPU_SHA: 015fcdf1dbae82e614a783cc38017e5399ae0927a889fe9b69c9b664bc61b47a
+
+jobs:
+  package:
+    name: Build, package and release (arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install build + packaging deps
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            clang-20 zlib1g-dev rsync unzip curl xz-utils pkg-config patchelf \
+            libfribidi-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev \
+            libpng-dev libcairo2-dev libexif-dev libglu1-mesa-dev libicu-dev \
+            libwayland-dev libxcb1-dev libxkbcommon-dev \
+            libvulkan1 mesa-vulkan-drivers libgl1 libegl1 libopengl0 \
+            fonts-noto-core fonts-dejavu-core fonts-liberation
+          sudo ln -sf /usr/bin/clang-20 /usr/local/bin/clang
+          sudo ln -sf /usr/bin/clang++-20 /usr/local/bin/clang++
+
+      - name: Cache pinned Blood toolchain
+        uses: actions/cache@v4
+        with:
+          path: .toolchain/blood-0.0.23-f3fc22cb0
+          key: toolchain-0.0.23-f3fc22cb0-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Cache Blood compiler objects
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/blood-cache
+          key: release-bloodcache-v1-${{ hashFiles('src/linux/**', 'src/mac/**', 'src/shading/**', 'src/core/**', 'src/geometry/**', 'pkg/**', 'workspace.blood', 'scripts/BLOOD_SHA') }}-${{ runner.os }}-${{ runner.arch }}
+          restore-keys: |
+            release-bloodcache-v1-
+
+      - name: Setup Blood toolchain + wgpu-native + FFmpeg 8.1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          bash scripts/install-toolchain.sh
+          tc_dir="$GITHUB_WORKSPACE/.toolchain/blood-0.0.23-f3fc22cb0"
+          test -x "$tc_dir/bin/blood"
+          cache_dir="$RUNNER_TEMP/blood-cache"
+          mkdir -p -m 700 "$cache_dir"
+          echo "BLOOD_BIN=$tc_dir/bin/blood" >> "$GITHUB_ENV"
+          echo "BLOOD_STD_STORE=$tc_dir/bin/std-store" >> "$GITHUB_ENV"
+          echo "BLOOD_CACHE_DIR=$cache_dir" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/wgpu" "$RUNNER_TEMP/ffmpeg"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/wgpu.zip" \
+            https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-aarch64-release.zip
+          printf '%s  %s\n' "$WGPU_SHA" "$RUNNER_TEMP/wgpu.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/wgpu.zip" 'include/webgpu/*' 'lib/*' -d "$RUNNER_TEMP/wgpu"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/ffmpeg.tar.xz" "$FFMPEG_URL"
+          printf '%s  %s\n' "$FFMPEG_SHA" "$RUNNER_TEMP/ffmpeg.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/ffmpeg.tar.xz" -C "$RUNNER_TEMP/ffmpeg" --strip-components=1 \
+            --wildcards '*/include/*' '*/lib/*.so*' '*/bin/ffmpeg' '*/bin/ffprobe'
+          sudo cp -a "$RUNNER_TEMP/ffmpeg/include/." /usr/local/include/
+          sudo cp -a "$RUNNER_TEMP/ffmpeg"/lib/lib*.so* /usr/local/lib/
+          sudo cp -a "$RUNNER_TEMP/wgpu/include/." /usr/local/include/
+          sudo cp -a "$RUNNER_TEMP/wgpu"/lib/libwgpu_native.* /usr/local/lib/
+          sudo ldconfig
+          echo "WGPU_HOME=$RUNNER_TEMP/wgpu" >> "$GITHUB_ENV"
+
+      - name: Build films
+        run: |
+          set -euo pipefail
+          ./scripts/bloodshot build celadon
+          ./scripts/bloodshot build copper_relay
+          ./scripts/bloodshot build redline
+
+      - name: Package relocatable arm64 bundle
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.tag || github.ref_name }}"
+          PKG=dist/bloodshot-linux-arm64
+          rm -rf dist && mkdir -p "$PKG/bin" "$PKG/lib" "$PKG/licenses"
+          cp target/celadon target/copper_relay target/redline "$PKG/bin/"
+          cp -a "$RUNNER_TEMP/ffmpeg"/lib/lib*.so* "$PKG/lib/"
+          for f in LICENSE THIRD-PARTY-NOTICES.md; do [ -f "$f" ] && cp "$f" "$PKG/licenses/"; done
+          for b in "$PKG"/bin/*; do
+            patchelf --force-rpath --set-rpath '$ORIGIN/../lib' "$b"
+          done
+          tar -C dist -czf "dist/bloodshot-linux-arm64-${TAG}.tar.gz" bloodshot-linux-arm64
+          (cd dist && sha256sum "bloodshot-linux-arm64-${TAG}.tar.gz" > SHA256SUMS)
+          ls -la dist
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+
+      - name: Smoke test in clean environment (CPU + GPU)
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/smoke && mkdir -p /tmp/smoke && cd /tmp/smoke
+          tar -xzf "$GITHUB_WORKSPACE/dist/bloodshot-linux-arm64-${TAG}.tar.gz"
+          cd bloodshot-linux-arm64
+          env -i PATH=/usr/bin:/bin HOME="$PWD" VK_ICD_FILENAMES="$VK_ICD_FILENAMES" \
+            ./bin/celadon --still cup-cpu.png --at f57
+          env -i PATH=/usr/bin:/bin HOME="$PWD" VK_ICD_FILENAMES="$VK_ICD_FILENAMES" BLOODSHOT_TRACE=wgpu \
+            ./bin/celadon --still cup-wgpu.png --at f57
+          env -i PATH=/usr/bin:/bin HOME="$PWD" VK_ICD_FILENAMES="$VK_ICD_FILENAMES" \
+            ./bin/redline --audio-out redline_mix.wav
+          ls -la cup-cpu.png cup-wgpu.png redline_mix.wav
+          cp cup-cpu.png cup-wgpu.png "$GITHUB_WORKSPACE/dist/"
+
+      - name: Upload bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bloodshot-linux-arm64-release
+          path: |
+            dist/bloodshot-linux-arm64-${{ env.TAG }}.tar.gz
+            dist/SHA256SUMS
+            dist/cup-cpu.png
+            dist/cup-wgpu.png
+          retention-days: 14
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "dist/bloodshot-linux-arm64-${TAG}.tar.gz" dist/SHA256SUMS --clobber -R "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" "dist/bloodshot-linux-arm64-${TAG}.tar.gz" dist/SHA256SUMS \
+              -R "$GITHUB_REPOSITORY" \
+              --title "Bloodshot ${TAG} (linux-arm64)" \
+              --notes "Relocatable linux-arm64 bundle: celadon, copper_relay, redline + FFmpeg 8.1 shared libs. Built on GitHub Actions arm64 (clang-20, static wgpu-native, CPU + GPU/wgpu paths tested)."
+          fi
