@@ -1,0 +1,329 @@
+name: redline-arm64
+
+# REDLINE — procedural night car chase film in Blood/Bloodshot.
+# Adapted from ranigain2-web/bloodshot `redline` branch for linux-arm64 runners:
+# build (compile + audio master) -> stills / render (N frame shards in parallel)
+# -> assemble (mux the final 1080p24 master).
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "stills = preview frames only; render = full film; all = both"
+        required: true
+        default: "stills"
+        type: choice
+        options: ["stills", "render", "all"]
+      shards:
+        description: "Number of frame shards (max 16)"
+        required: false
+        default: "16"
+        type: string
+      max_parallel:
+        description: "Max concurrent render jobs"
+        required: false
+        default: "4"
+        type: string
+      spp:
+        description: "Path samples per pixel"
+        required: false
+        default: "32"
+        type: string
+      stills_width:
+        description: "Preview stills width"
+        required: false
+        default: "960"
+        type: string
+      stills_frames:
+        description: "Preview frames (comma separated)"
+        required: false
+        default: "f40,f85,f120,f175,f215,f250,f296,f318,f340,f420,f448,f500,f560"
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_JOBS: "2"
+  BLOODSHOT_TRACE: cpu
+  BLOOD_CC: clang-20
+  VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json
+  FFMPEG_URL: https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n8.1.3-1018-g945159fc5b-linuxarm64-gpl-shared-8.1.tar.xz
+  FFMPEG_SHA: 3cf9679bd93da40c3c0baa18ad2ecff319e9a2ebca69633aa4b6095340bf1171
+
+jobs:
+  build:
+    name: Build film + audio master (arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install build tools and Linux headers
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            clang-20 zlib1g-dev rsync unzip curl xz-utils pkg-config \
+            libfribidi-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev \
+            libpng-dev libcairo2-dev libexif-dev libglu1-mesa-dev libicu-dev \
+            libwayland-dev libxcb1-dev libxkbcommon-dev
+
+      - name: Cache pinned Blood toolchain
+        uses: actions/cache@v4
+        with:
+          path: .toolchain/blood-0.0.30-c28f09053
+          key: redline-toolchain-0.0.30-c28f09053-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Cache Blood compiler objects (engine sources only)
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/blood-cache
+          key: redline-bloodcache-v2-${{ hashFiles('src/linux/**', 'src/mac/**', 'src/shading/**', 'src/core/**', 'src/geometry/**', 'pkg/**', 'workspace.blood', 'scripts/BLOOD_SHA') }}-${{ runner.os }}-${{ runner.arch }}
+          restore-keys: |
+            redline-bloodcache-v2-
+
+      - name: Install pinned Blood toolchain and pkg/
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          bash scripts/install-toolchain.sh
+          tc_dir="$GITHUB_WORKSPACE/.toolchain/blood-0.0.30-c28f09053"
+          test -x "$tc_dir/bin/blood"
+          test -d "$GITHUB_WORKSPACE/pkg/ui/linux"
+          cache_dir="$RUNNER_TEMP/blood-cache"
+          mkdir -p -m 700 "$cache_dir"
+          echo "WGPU_HOME=$RUNNER_TEMP/wgpu" >> "$GITHUB_ENV"
+          echo "BLOOD_BIN=$tc_dir/bin/blood" >> "$GITHUB_ENV"
+          echo "BLOOD_STD_STORE=$tc_dir/bin/std-store" >> "$GITHUB_ENV"
+          echo "BLOOD_CACHE_DIR=$cache_dir" >> "$GITHUB_ENV"
+
+      - name: Download wgpu-native arm64 and FFmpeg 8.1 arm64
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/wgpu.zip" \
+            https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-aarch64-release.zip
+          printf '%s  %s\n' 015fcdf1dbae82e614a783cc38017e5399ae0927a889fe9b69c9b664bc61b47a "$RUNNER_TEMP/wgpu.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/wgpu.zip" 'include/webgpu/*' 'lib/*' -d "$RUNNER_TEMP/wgpu"
+          mkdir -p "$RUNNER_TEMP/ffmpeg"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/ffmpeg.tar.xz" "$FFMPEG_URL"
+          printf '%s  %s\n' "$FFMPEG_SHA" "$RUNNER_TEMP/ffmpeg.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/ffmpeg.tar.xz" -C "$RUNNER_TEMP/ffmpeg" --strip-components=1 \
+            --wildcards '*/include/*' '*/lib/*.so*' '*/bin/ffmpeg' '*/bin/ffprobe'
+          sudo cp -a "$RUNNER_TEMP/ffmpeg/include/." /usr/local/include/
+          sudo cp -a "$RUNNER_TEMP/ffmpeg"/lib/lib*.so* /usr/local/lib/
+          sudo cp -a "$RUNNER_TEMP/wgpu/include/." /usr/local/include/
+          sudo cp -a "$RUNNER_TEMP/wgpu"/lib/libwgpu_native.* /usr/local/lib/
+          sudo ldconfig
+
+      - name: Build the film
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          bash scripts/bloodshot build redline
+          test -x target/redline
+
+      - name: Bounce the audio master
+        run: |
+          set -euo pipefail
+          ./target/redline --audio-out target/redline_mix.wav
+          ls -la target/redline_mix.wav
+
+      - name: Upload film binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: redline-bin
+          path: target/redline
+          retention-days: 3
+          compression-level: 6
+
+      - name: Upload audio master
+        uses: actions/upload-artifact@v4
+        with:
+          name: redline-mix
+          path: target/redline_mix.wav
+          retention-days: 3
+          compression-level: 3
+
+  stills:
+    name: Preview stills (arm64)
+    needs: build
+    if: ${{ inputs.mode == 'stills' || inputs.mode == 'all' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - name: Install runtime libs (GL + FFmpeg 8.1)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            libglu1-mesa libegl1 libopengl0 libwayland-client0 libxcb1 libxkbcommon0 \
+            libfontconfig1 libfreetype6 libharfbuzz0b libfribidi0 libpng16-16 libcairo2 libexif12 \
+            libvulkan1 mesa-vulkan-drivers
+          mkdir -p "$RUNNER_TEMP/ffmpeg"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/ffmpeg.tar.xz" "$FFMPEG_URL"
+          printf '%s  %s\n' "$FFMPEG_SHA" "$RUNNER_TEMP/ffmpeg.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/ffmpeg.tar.xz" -C "$RUNNER_TEMP/ffmpeg" --strip-components=1 \
+            --wildcards '*/lib/*.so*'
+          sudo cp -a "$RUNNER_TEMP/ffmpeg"/lib/lib*.so* /usr/local/lib/
+          sudo ldconfig
+
+      - name: Download film binary
+        uses: actions/download-artifact@v4
+        with:
+          name: redline-bin
+          path: .
+
+      - name: Render preview stills
+        timeout-minutes: 80
+        run: |
+          set -euo pipefail
+          chmod +x redline
+          BLOODSHOT_SPP=${{ inputs.spp }} ./redline --size ${{ inputs.stills_width }}x540 --scale 1 \
+            --stills target/stills --at ${{ inputs.stills_frames }} --no-audio --json
+          ls -la target/stills | head -5
+
+      - name: Upload stills
+        uses: actions/upload-artifact@v4
+        with:
+          name: redline-stills
+          path: target/stills
+          retention-days: 5
+
+  render:
+    name: Render shard ${{ matrix.shard }} (arm64)
+    needs: build
+    if: ${{ inputs.mode == 'render' || inputs.mode == 'all' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.max_parallel || '16') }}
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    steps:
+      - name: Install runtime libs (GL + FFmpeg 8.1)
+        if: ${{ matrix.shard < fromJSON(inputs.shards) }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            libglu1-mesa libegl1 libopengl0 libwayland-client0 libxcb1 libxkbcommon0 \
+            libfontconfig1 libfreetype6 libharfbuzz0b libfribidi0 libpng16-16 libcairo2 libexif12 \
+            libvulkan1 mesa-vulkan-drivers
+          mkdir -p "$RUNNER_TEMP/ffmpeg"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/ffmpeg.tar.xz" "$FFMPEG_URL"
+          printf '%s  %s\n' "$FFMPEG_SHA" "$RUNNER_TEMP/ffmpeg.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/ffmpeg.tar.xz" -C "$RUNNER_TEMP/ffmpeg" --strip-components=1 \
+            --wildcards '*/lib/*.so*'
+          sudo cp -a "$RUNNER_TEMP/ffmpeg"/lib/lib*.so* /usr/local/lib/
+          sudo ldconfig
+
+      - name: Download film binary
+        if: ${{ matrix.shard < fromJSON(inputs.shards) }}
+        uses: actions/download-artifact@v4
+        with:
+          name: redline-bin
+          path: .
+
+      - name: Compute this shard's frame range
+        if: ${{ matrix.shard < fromJSON(inputs.shards) }}
+        id: range
+        run: |
+          set -euo pipefail
+          total=576
+          shards=${{ inputs.shards }}
+          per=$(( (total + shards - 1) / shards ))
+          start=$(( ${{ matrix.shard }} * per ))
+          end=$(( start + per ))
+          if [ "$end" -gt "$total" ]; then end=$total; fi
+          count=$(( end - start ))
+          frames=$(seq "$start" $(( end - 1 )) | sed 's/^/f/' | paste -sd, -)
+          echo "start=$start end=$end count=$count"
+          echo "frames=$frames" >> "$GITHUB_OUTPUT"
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+
+      - name: Render frames
+        if: ${{ matrix.shard < fromJSON(inputs.shards) }}
+        timeout-minutes: 330
+        run: |
+          set -euo pipefail
+          chmod +x redline
+          mkdir -p target/shard
+          BLOODSHOT_SPP=${{ inputs.spp }} ./redline --stills target/shard \
+            --at "${{ steps.range.outputs.frames }}" --no-audio --json --resume
+          got=$(ls target/shard/f*.png 2>/dev/null | wc -l)
+          echo "rendered $got / ${{ steps.range.outputs.count }} frames"
+          test "$got" -eq "${{ steps.range.outputs.count }}"
+
+      - name: Upload shard
+        if: ${{ matrix.shard < fromJSON(inputs.shards) }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: redline-shard-${{ matrix.shard }}
+          path: target/shard
+          retention-days: 3
+          compression-level: 1
+
+  assemble:
+    name: Assemble final master (arm64)
+    needs: render
+    if: ${{ inputs.mode == 'render' || inputs.mode == 'all' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - name: Install ffmpeg
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ffmpeg
+
+      - name: Download all shards
+        uses: actions/download-artifact@v4
+        with:
+          pattern: redline-shard-*
+          merge-multiple: true
+          path: frames
+
+      - name: Download audio master
+        uses: actions/download-artifact@v4
+        with:
+          name: redline-mix
+          path: mix
+
+      - name: Encode the final master
+        run: |
+          set -euo pipefail
+          cd frames
+          mkdir -p ../master
+          i=0
+          for f in $(ls f*.png | sort -V); do
+            mv "$f" "../master/$(printf 'frame_%06d.png' "$i")"
+            i=$(( i + 1 ))
+          done
+          cd ..
+          count=$(ls master | wc -l)
+          echo "frames: $count"
+          test "$count" -eq 576
+          test -f master/frame_000000.png
+          test -f master/frame_000575.png
+          ffmpeg -y -v error -framerate 24 -i master/frame_%06d.png \
+            -i mix/redline_mix.wav \
+            -c:v libx264 -preset slow -crf 16 -pix_fmt yuv420p \
+            -c:a aac -b:a 256k -shortest -movflags +faststart \
+            target_redline.mp4
+          ffprobe -v error -show_entries \
+            stream=codec_name,width,height,avg_frame_rate,nb_frames,duration \
+            -of default target_redline.mp4
+          ls -la target_redline.mp4
+
+      - name: Upload final master
+        uses: actions/upload-artifact@v4
+        with:
+          name: redline-final
+          path: target_redline.mp4
+          retention-days: 7
+          compression-level: 0

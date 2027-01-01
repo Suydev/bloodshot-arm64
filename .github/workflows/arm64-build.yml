@@ -5,6 +5,12 @@ on:
     branches: [main]
   workflow_dispatch:
 
+env:
+  BLOOD_JOBS: "2"
+  BLOODSHOT_TRACE: cpu
+  BLOOD_CC: clang-20
+  VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json
+
 jobs:
   build:
     runs-on: ubuntu-24.04-arm
@@ -15,32 +21,52 @@ jobs:
         run: |
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            clang-19 unzip libwayland-dev libxcb1-dev libxkbcommon-dev libfontconfig-dev \
+            clang-20 unzip xz-utils libwayland-dev libxcb1-dev libxkbcommon-dev libfontconfig-dev \
             libharfbuzz-dev libfreetype-dev libfribidi-dev libglu1-mesa-dev libcairo2-dev \
             libpng-dev zlib1g-dev libavfilter-dev libavcodec-dev libavformat-dev \
-            libswscale-dev libswresample-dev libavutil-dev libvulkan-dev glslc mesa-vulkan-drivers libgl1 libegl1
-          sudo ln -sf /usr/bin/clang-19 /usr/local/bin/clang
-          sudo ln -sf /usr/bin/clang++-19 /usr/local/bin/clang++
+            libswscale-dev libswresample-dev libavutil-dev libvulkan-dev glslc \
+            mesa-vulkan-drivers libgl1 libegl1
 
-      - name: Install wgpu-native arm64
+      - name: Cache pinned Blood toolchain
+        uses: actions/cache@v4
+        with:
+          path: .toolchain/blood-0.0.30-c28f09053
+          key: toolchain-0.0.30-c28f09053-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Cache Blood compiler objects
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/blood-cache
+          key: bloodcache-v2-${{ hashFiles('src/linux/**', 'src/mac/**', 'src/shading/**', 'src/core/**', 'src/geometry/**', 'pkg/**', 'workspace.blood', 'scripts/BLOOD_SHA') }}-${{ runner.os }}-${{ runner.arch }}
+          restore-keys: |
+            bloodcache-v2-
+
+      - name: Install wgpu-native arm64 (static)
         run: |
-          mkdir -p ~/.local/opt/wgpu-29
-          cd ~/.local/opt/wgpu-29
-          curl -fsSL -o wgpu.zip https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-aarch64-release.zip
-          unzip -qo wgpu.zip && rm wgpu.zip
+          mkdir -p "$RUNNER_TEMP/wgpu"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/wgpu.zip" \
+            https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-aarch64-release.zip
+          printf '%s  %s\n' 015fcdf1dbae82e614a783cc38017e5399ae0927a889fe9b69c9b664bc61b47a "$RUNNER_TEMP/wgpu.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/wgpu.zip" 'include/webgpu/*' 'lib/*' -d "$RUNNER_TEMP/wgpu"
+          sudo cp -a "$RUNNER_TEMP/wgpu/include/." /usr/local/include/
+          sudo cp -a "$RUNNER_TEMP/wgpu"/lib/libwgpu_native.* /usr/local/lib/
+          sudo ldconfig
+          echo "WGPU_HOME=$RUNNER_TEMP/wgpu" >> "$GITHUB_ENV"
 
       - name: Bloodshot setup
-        run: ./scripts/bloodshot setup
+        run: |
+          ./scripts/bloodshot setup
+          mkdir -p -m 700 "$RUNNER_TEMP/blood-cache"
+          echo "BLOOD_CACHE_DIR=$RUNNER_TEMP/blood-cache" >> "$GITHUB_ENV"
 
       - name: Build celadon
-        env:
-          BLOOD_CC: clang-19
         run: ./scripts/bloodshot build celadon
 
       - name: Build copper_relay
-        env:
-          BLOOD_CC: clang-19
         run: ./scripts/bloodshot build copper_relay
+
+      - name: Build redline
+        run: ./scripts/bloodshot build redline
 
       - name: Render smoke still
         continue-on-error: true
@@ -53,4 +79,5 @@ jobs:
           path: |
             target/celadon
             target/copper_relay
+            target/redline
             target/cup.png
