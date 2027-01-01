@@ -50,8 +50,8 @@ jobs:
       - name: Cache pinned Blood toolchain
         uses: actions/cache@v4
         with:
-          path: .toolchain/blood-0.0.23-f3fc22cb0
-          key: toolchain-0.0.23-f3fc22cb0-${{ runner.os }}-${{ runner.arch }}
+          path: .toolchain/blood-0.0.30-c28f09053
+          key: toolchain-0.0.30-c28f09053-${{ runner.os }}-${{ runner.arch }}
 
       - name: Cache Blood compiler objects
         uses: actions/cache@v4
@@ -67,7 +67,7 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/install-toolchain.sh
-          tc_dir="$GITHUB_WORKSPACE/.toolchain/blood-0.0.23-f3fc22cb0"
+          tc_dir="$GITHUB_WORKSPACE/.toolchain/blood-0.0.30-c28f09053"
           test -x "$tc_dir/bin/blood"
           cache_dir="$RUNNER_TEMP/blood-cache"
           mkdir -p -m 700 "$cache_dir"
