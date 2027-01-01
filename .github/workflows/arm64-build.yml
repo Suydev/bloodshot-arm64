@@ -1,0 +1,55 @@
+name: arm64 build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            clang-19 unzip libwayland-dev libxcb1-dev libxkbcommon-dev libfontconfig-dev \
+            libharfbuzz-dev libfreetype-dev libfribidi-dev libglu1-mesa-dev libcairo2-dev \
+            libpng-dev zlib1g-dev libavfilter-dev libavcodec-dev libavformat-dev \
+            libswscale-dev libswresample-dev libavutil-dev libvulkan-dev glslc
+          sudo ln -sf /usr/bin/clang-19 /usr/local/bin/clang
+          sudo ln -sf /usr/bin/clang++-19 /usr/local/bin/clang++
+
+      - name: Install wgpu-native arm64
+        run: |
+          mkdir -p ~/.local/opt/wgpu-29
+          cd ~/.local/opt/wgpu-29
+          curl -fsSL -o wgpu.zip https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-aarch64-release.zip
+          unzip -qo wgpu.zip && rm wgpu.zip
+
+      - name: Bloodshot setup
+        run: ./scripts/bloodshot setup
+
+      - name: Build celadon
+        env:
+          BLOOD_CC: clang-19
+        run: ./scripts/bloodshot build celadon
+
+      - name: Build copper_relay
+        env:
+          BLOOD_CC: clang-19
+        run: ./scripts/bloodshot build copper_relay
+
+      - name: Render smoke still
+        run: ./target/celadon --still target/cup.png --at f57
+
+      - name: Upload binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: bloodshot-linux-arm64
+          path: |
+            target/celadon
+            target/copper_relay
+            target/cup.png
