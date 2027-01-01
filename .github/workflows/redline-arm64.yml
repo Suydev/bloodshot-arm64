@@ -38,6 +38,16 @@ on:
         required: false
         default: "f40,f85,f120,f175,f215,f250,f296,f318,f340,f420,f448,f500,f560"
         type: string
+      start_frame:
+        description: "First frame to render (0 = start of film)"
+        required: false
+        default: "0"
+        type: string
+      total_frames:
+        description: "How many frames to render from start_frame (576 = full film, 120 = first 5s)"
+        required: false
+        default: "576"
+        type: string
 
 permissions:
   contents: read
@@ -203,7 +213,7 @@ jobs:
       fail-fast: false
       max-parallel: ${{ fromJSON(inputs.max_parallel || '20') }}
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99]
     steps:
       - name: Install runtime libs (GL + FFmpeg 8.1)
         if: ${{ matrix.shard < fromJSON(inputs.shards) }}
@@ -234,20 +244,21 @@ jobs:
         id: range
         run: |
           set -euo pipefail
-          total=576
+          total=${{ inputs.total_frames }}
+          base=${{ inputs.start_frame }}
           shards=${{ inputs.shards }}
-          per=$(( (total + shards - 1) / shards ))
-          start=$(( ${{ matrix.shard }} * per ))
-          end=$(( start + per ))
-          if [ "$end" -gt "$total" ]; then end=$total; fi
+          k=${{ matrix.shard }}
+          start=$(( base + total * k / shards ))
+          end=$(( base + total * (k + 1) / shards ))
           count=$(( end - start ))
-          frames=$(seq "$start" $(( end - 1 )) | sed 's/^/f/' | paste -sd, -)
+          frames=""
+          if [ "$count" -gt 0 ]; then frames=$(seq "$start" $(( end - 1 )) | sed 's/^/f/' | paste -sd, -); fi
           echo "start=$start end=$end count=$count"
           echo "frames=$frames" >> "$GITHUB_OUTPUT"
           echo "count=$count" >> "$GITHUB_OUTPUT"
 
       - name: Render frames
-        if: ${{ matrix.shard < fromJSON(inputs.shards) }}
+        if: ${{ matrix.shard < fromJSON(inputs.shards) && steps.range.outputs.count != '0' }}
         timeout-minutes: 330
         run: |
           set -euo pipefail
@@ -260,7 +271,7 @@ jobs:
           test "$got" -eq "${{ steps.range.outputs.count }}"
 
       - name: Upload shard
-        if: ${{ matrix.shard < fromJSON(inputs.shards) }}
+        if: ${{ matrix.shard < fromJSON(inputs.shards) && steps.range.outputs.count != '0' }}
         uses: actions/upload-artifact@v4
         with:
           name: redline-shard-${{ matrix.shard }}
@@ -307,9 +318,11 @@ jobs:
           cd ..
           count=$(ls master | wc -l)
           echo "frames: $count"
-          test "$count" -eq 576
+          total=${{ inputs.total_frames }}
+          test "$count" -eq "$total"
           test -f master/frame_000000.png
-          test -f master/frame_000575.png
+          last=$(printf 'frame_%06d.png' $(( total - 1 )))
+          test -f "master/$last"
           ffmpeg -y -v error -framerate 24 -i master/frame_%06d.png \
             -i mix/redline_mix.wav \
             -c:v libx264 -preset slow -crf 16 -pix_fmt yuv420p \
